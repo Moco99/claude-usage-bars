@@ -30,6 +30,19 @@ Bars need a Claude Pro/Max subscription; with an API key the `usg` bar stays at 
 
 The `·Xh` next to the usage bar shows hours until your rate limit resets.
 
+## Multiple terminals
+
+All open sessions share the latest usage reading through `~/.claude/claude-usage-bars-state.json`, so tabs stay in sync and a new tab shows your current usage instead of 0%. Within the same 5h window the highest reading wins (usage only goes up); `--` is shown until the first reading exists.
+
+## Updating
+
+```
+/plugin marketplace update moco99
+/plugin update claude-usage-bars@moco99
+```
+
+Then restart Claude Code.
+
 ## Customize colors
 
 ```

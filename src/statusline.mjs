@@ -1,4 +1,4 @@
-import { readFileSync, existsSync } from 'fs';
+import { readFileSync, writeFileSync, renameSync, existsSync } from 'fs';
 import { homedir } from 'os';
 import { join } from 'path';
 
@@ -53,13 +53,64 @@ function hoursUntil(epochSeconds) {
 // Sección: Stdin → parse → render
 // ─────────────────────────────────────────
 
+// ─────────────────────────────────────────
+// Sección: Estado compartido entre pestañas
+// ─────────────────────────────────────────
+
+// Cada sesión recibe rate_limits por separado y solo después de su primera
+// respuesta de API; por eso las pestañas se desfasaban y las nuevas mostraban 0%.
+// Guardamos la última lectura en disco y todas las sesiones la mezclan.
+const STATE_PATH = join(homedir(), '.claude', 'claude-usage-bars-state.json');
+
+function readState() {
+  try { return JSON.parse(readFileSync(STATE_PATH, 'utf8')); } catch { return null; }
+}
+
+function writeState(state) {
+  // Escritura atómica para que otra pestaña nunca lea un JSON a medias.
+  const tmp = `${STATE_PATH}.${process.pid}.tmp`;
+  try {
+    writeFileSync(tmp, JSON.stringify(state));
+    renameSync(tmp, STATE_PATH);
+  } catch { }
+}
+
+// Dentro de una misma ventana de 5h el uso solo sube, así que gana el mayor.
+// Si resets_at difiere, gana la ventana más nueva (la otra ya expiró).
+function mergeWindow(a, b) {
+  if (!a) return b;
+  if (!b) return a;
+  if (a.resets_at !== b.resets_at) return (a.resets_at ?? 0) > (b.resets_at ?? 0) ? a : b;
+  return b.pct > a.pct ? b : a;
+}
+
+// ─────────────────────────────────────────
+// Sección: Stdin → merge → render
+// ─────────────────────────────────────────
+
 const chunks = [];
 for await (const chunk of process.stdin) chunks.push(chunk);
 let input = {};
 try { input = JSON.parse(Buffer.concat(chunks).toString()); } catch { }
 
-const usagePct = input.rate_limits?.five_hour?.used_percentage ?? 0;
-const hours = hoursUntil(input.rate_limits?.five_hour?.resets_at ?? null);
+const live = input.rate_limits?.five_hour;
+const liveWindow = typeof live?.used_percentage === 'number'
+  ? { pct: live.used_percentage, resets_at: live.resets_at ?? null }
+  : null;
+
+const cached = readState()?.five_hour ?? null;
+// Una ventana cuyo reset ya pasó no es válida: el uso real ya volvió a empezar.
+const cachedValid = cached && (!cached.resets_at || cached.resets_at * 1000 > Date.now()) ? cached : null;
+
+const merged = mergeWindow(cachedValid, liveWindow);
+if (merged && (!cachedValid || merged.pct !== cachedValid.pct || merged.resets_at !== cachedValid.resets_at)) {
+  writeState({ five_hour: merged, updated: Date.now() });
+}
+
+// Sin dato alguno mostramos "--" en lugar de un 0% falso.
+const hasUsage = merged !== null;
+const usagePct = merged?.pct ?? 0;
+const hours = hoursUntil(merged?.resets_at ?? null);
 const ctxPct = input.context_window?.used_percentage ?? 0;
 const modelName = input.model?.display_name ?? '';
 
@@ -67,7 +118,7 @@ const config = loadConfig();
 
 const usgLabel = `${DIM}usg${RESET} `;
 const ctxLabel = `  ${DIM}ctx${RESET} `;
-const usgStats = ` ${DIM}${Math.round(usagePct)}%${hours ? `·${hours}h` : ''}${RESET}`;
+const usgStats = ` ${DIM}${hasUsage ? `${Math.round(usagePct)}%` : '--'}${hours ? `·${hours}h` : ''}${RESET}`;
 const ctxStats = ` ${DIM}${Math.round(ctxPct)}%${RESET}`;
 const modelPart = modelName ? `  ${fg(config.ctxColor)}${modelName}${RESET}` : '';
 
